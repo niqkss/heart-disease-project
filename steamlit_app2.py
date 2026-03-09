@@ -14,10 +14,22 @@ from reportlab.lib.pagesizes import letter
 # --- 1. SETTINGS & STYLING ---
 st.set_page_config(page_title="HeartCare AI", page_icon="💓", layout="wide")
 
+# --- Dynamic CSS for Light/Dark Mode ---
 st.markdown("""
     <style>
-    .stMetric { background-color: #ffffff; padding: 15px; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
-    [data-testid="stForm"] { border: 1px solid #e6e9ef; padding: 25px; border-radius: 15px; background-color: #fcfcfc; }
+    /* Metric boxes with subtle border instead of solid background */
+    .stMetric { 
+        padding: 15px; 
+        border-radius: 10px; 
+        border: 1px solid rgba(128, 128, 128, 0.2);
+    }
+    
+    /* Form styling that respects the current theme */
+    [data-testid="stForm"] { 
+        border: 1px solid rgba(128, 128, 128, 0.3); 
+        padding: 25px; 
+        border-radius: 15px; 
+    }
     </style>
     """, unsafe_allow_html=True)
 
