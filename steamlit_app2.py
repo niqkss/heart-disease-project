@@ -2,48 +2,41 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import io
-import seaborn as sns
 import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
 
 # --- 1. SETTINGS & STYLING ---
 st.set_page_config(page_title="HeartCare AI", page_icon="💓", layout="wide")
 
-# --- Dynamic CSS for Light/Dark Mode ---
 st.markdown("""
     <style>
-    /* Metric boxes with subtle border instead of solid background */
-    .stMetric { 
-        padding: 15px; 
-        border-radius: 10px; 
-        border: 1px solid rgba(128, 128, 128, 0.2);
-    }
-    
-    /* Form styling that respects the current theme */
-    [data-testid="stForm"] { 
-        border: 1px solid rgba(128, 128, 128, 0.3); 
-        padding: 25px; 
-        border-radius: 15px; 
-    }
+    .stMetric { padding: 15px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, 0.2); }
+    [data-testid="stForm"] { border: 1px solid rgba(128, 128, 128, 0.3); padding: 25px; border-radius: 15px; }
     </style>
     """, unsafe_allow_html=True)
+
+# --- Initialize Session Memory for Patient History ---
+if 'patient_history' not in st.session_state:
+    st.session_state.patient_history = []
 
 # --- 2. DATA & MODEL (CACHED) ---
 @st.cache_resource
 def load_and_train():
-    # Load dataset
     df = pd.read_csv('processed.cleveland.data', header=None)
     df.replace('?', pd.NA, inplace=True)
     df.dropna(inplace=True)
     df = df.astype(float)
     
-    # Target: 0 = No Disease, 1 = Disease
     df[13] = df[13].apply(lambda x: 0 if x == 0 else 1)
+    
+    # Calculate Baseline Averages for the new Patient Chart
+    healthy_avg = df[df[13] == 0].mean()
+    risk_avg = df[df[13] == 1].mean()
     
     feature_names = ['Age', 'Sex', 'Chest Pain', 'Resting BP', 'Cholesterol', 'FBS', 
                      'Rest ECG', 'Max HR', 'Ex Angina', 'Oldpeak', 'Slope', 'CA', 'Thal']
@@ -62,16 +55,18 @@ def load_and_train():
     y_pred = model.predict(X_test)
     acc = accuracy_score(y_test, y_pred)
     cm = confusion_matrix(y_test, y_pred)
+    report = classification_report(y_test, y_pred, output_dict=True)
     
-    return model, scaler, acc, cm, feature_names
+    return model, scaler, acc, cm, report, feature_names, healthy_avg, risk_avg
 
-model, scaler, accuracy, conf_matrix, feature_names = load_and_train()
+model, scaler, accuracy, conf_matrix, class_report, feature_names, healthy_avg, risk_avg = load_and_train()
 
 # --- 3. DASHBOARD UI ---
 st.title("🩺 HeartCare AI Diagnostic Portal")
 st.write("Professional-grade cardiac risk assessment tool.")
 
-tab1, tab2 = st.tabs(["📋 Patient Assessment", "📊 System Metrics"])
+# ADDED A THIRD TAB FOR HISTORY
+tab1, tab2, tab3 = st.tabs(["📋 Patient Assessment", "📊 System Metrics", "📁 Patient History Log"])
 
 with tab1:
     with st.form("clinical_form"):
@@ -103,13 +98,20 @@ with tab1:
         submit_btn = st.form_submit_button("Generate AI Assessment")
 
     if submit_btn:
-        # Prep patient data
         p_input = np.array([[age, sex, cp, trestbps, chol, fbs, restecg, thalach, exang, oldpeak, slope, ca, thal]])
         p_scaled = scaler.transform(p_input)
         
         prediction = model.predict(p_scaled)[0]
         prob = model.predict_proba(p_scaled)[0][1]
         risk_status = "HIGH" if prediction == 1 else "LOW"
+        
+        # --- SAVE TO SESSION HISTORY ---
+        st.session_state.patient_history.append({
+            "Age": age, "Sex": "M" if sex == 1 else "F",
+            "BP": trestbps, "Cholesterol": chol, "Max HR": thalach,
+            "Risk Status": risk_status,
+            "Probability": f"{prob*100:.1f}%"
+        })
         
         st.divider()
         res_col1, res_col2 = st.columns([1, 2])
@@ -121,12 +123,8 @@ with tab1:
             else:
                 st.success(f"**{risk_status} RISK DETECTED**")
             st.metric("Probability Factor", f"{prob*100:.1f}%")
-
-        with res_col2:
-            st.subheader("Clinical Summary")
-            st.write(f"Patient ({age}y, {'M' if sex == 1 else 'F'}) shows a **{risk_status.lower()}** likelihood of cardiac disease based on 13 variables.")
             
-            # --- PDF GENERATOR ---
+            # PDF GENERATOR
             def create_pdf_report():
                 buffer = io.BytesIO()
                 p = canvas.Canvas(buffer, pagesize=letter)
@@ -139,18 +137,24 @@ with tab1:
                 p.setFont("Helvetica-Bold", 14)
                 p.drawString(100, 640, f"Assessment: {risk_status} RISK")
                 p.drawString(100, 620, f"AI Probability Score: {prob*100:.1f}%")
-                p.setFont("Helvetica-Oblique", 10)
-                p.drawString(100, 580, "Note: This is an AI screening tool and not a replacement for clinical diagnosis.")
                 p.save()
                 buffer.seek(0)
                 return buffer
 
-            st.download_button(
-                label="📥 Download Clinical PDF Report",
-                data=create_pdf_report(),
-                file_name=f"Heart_Report_{age}_{risk_status}.pdf",
-                mime="application/pdf"
-            )
+            st.download_button("📥 Download Clinical PDF Report", data=create_pdf_report(), file_name=f"Report_{age}_{risk_status}.pdf", mime="application/pdf")
+
+        with res_col2:
+            st.subheader("Patient vs. Clinical Baseline")
+            st.write("Comparing this patient's vitals against the historical database averages.")
+            
+            # --- NEW DYNAMIC PATIENT CHART ---
+            comp_df = pd.DataFrame({
+                'This Patient': [age, trestbps, chol, thalach],
+                'Typical Low Risk Patient': [healthy_avg.iloc[0], healthy_avg.iloc[3], healthy_avg.iloc[4], healthy_avg.iloc[7]],
+                'Typical High Risk Patient': [risk_avg.iloc[0], risk_avg.iloc[3], risk_avg.iloc[4], risk_avg.iloc[7]]
+            }, index=['Age', 'Resting BP', 'Cholesterol', 'Max HR'])
+            
+            st.bar_chart(comp_df)
 
 with tab2:
     st.header("Model Performance & Logic")
@@ -159,7 +163,6 @@ with tab2:
     with t1:
         st.metric("Algorithm Training Accuracy", f"{accuracy*100:.2f}%")
         st.write("**Key Drivers (Feature Importance)**")
-        # Feature Importance logic
         importances = model.feature_importances_
         sorted_idx = np.argsort(importances)
         fig, ax = plt.subplots(figsize=(6, 5))
@@ -168,6 +171,30 @@ with tab2:
 
     with t2:
         st.write("**Confusion Matrix**")
-        fig_cm, ax_cm = plt.subplots(figsize=(5, 4))
-        sns.heatmap(conf_matrix, annot=True, fmt='d', cmap='Blues', ax=ax_cm)
-        st.pyplot(fig_cm)
+        cm_df = pd.DataFrame(conf_matrix, columns=["Predicted 0", "Predicted 1"], index=["Actual 0", "Actual 1"])
+        st.dataframe(cm_df, use_container_width=True)
+
+        st.write("**Classification Report**")
+        report_df = pd.DataFrame(class_report).transpose()
+        st.dataframe(report_df, use_container_width=True)
+
+# --- NEW TAB 3: PATIENT HISTORY LOG ---
+with tab3:
+    st.header("Session Patient Log & Summary")
+    
+    if len(st.session_state.patient_history) > 0:
+        # Convert memory list to a dataframe
+        history_df = pd.DataFrame(st.session_state.patient_history)
+        
+        # Show top summary metrics
+        sum1, sum2, sum3 = st.columns(3)
+        sum1.metric("Total Patients Assessed", len(history_df))
+        sum2.metric("High Risk Cases Detected", len(history_df[history_df["Risk Status"] == "HIGH"]))
+        sum3.metric("Low Risk Cases Detected", len(history_df[history_df["Risk Status"] == "LOW"]))
+        
+        st.divider()
+        st.write("**Detailed Patient Database**")
+        st.dataframe(history_df, use_container_width=True)
+        
+    else:
+        st.info("No patients have been assessed in this session yet. Go to the 'Patient Assessment' tab and run a prediction to start logging data!")
